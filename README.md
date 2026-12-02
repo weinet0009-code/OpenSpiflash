@@ -2,7 +2,7 @@
 
 把板子插上電腦 → 出現一顆 USB 隨身碟 → 把映像檔改名為 `FLASH.BIN` 拖進去 → 韌體**攔截寫入的磁區，邊收邊抹除、邊寫入**外接的 SPI NOR Flash → 完成後隨身碟裡出現 `STATUS.TXT` 報告結果。
 
-隨身碟是 **MCU 用程式模擬出來的虛擬 FAT 檔案系統**，板上沒有真正的儲存空間；不需要驅動或上位機軟體，Windows / macOS / Linux 都能拖放（標準 USB Mass Storage Class）。
+隨身碟是 **MCU 用程式模擬出來的虛擬 FAT 檔案系統**，檔案內容不經任何暫存晶片，直接寫進目標 Flash；不需要驅動或上位機軟體，Windows / macOS / Linux 都能拖放（標準 USB Mass Storage Class）。
 
 ---
 
@@ -21,135 +21,86 @@
 
 ## 1. 材料清單（BOM）
 
-### 1.1 主要元件
+本專案直接使用現成的 **CH32V307VCT6 核心開發板**（以 VCC-GND YD-CH32V307VCT6 為準），板上已有 MCU、8 MHz 晶振、3.3 V 穩壓、Type-C、RJ45、RST / BOOT0 / USR 按鍵與 LED，**不需要自己畫主板**，只需外接一個目標晶片座。
 
-| # | 元件 | 型號 / 規格 | 封裝 | 數量 | 用途 |
-|---|------|-------------|------|------|------|
-| U1 | MCU | **CH32V307VCT6**（RISC-V V4F，144 MHz，內建 USB2.0 HS PHY；Option Byte 設為 192 KB Flash / 128 KB SRAM） | LQFP-100 | 1 | 主控 |
-| U2 | 3.3 V LDO | ME6211C33M5G 或 AMS1117-3.3（≥500 mA） | SOT-23-5 / SOT-223 | 1 | VBUS 5 V → 3.3 V |
-| U4 | USB ESD 保護 | USBLC6-2SC6 | SOT-23-6 | 1 | D+/D− 靜電保護 |
-| Q1 | P-MOSFET 負載開關 | SI2301 / AO3401 | SOT-23 | 1 | 控制目標 Flash 電源（可安全插拔晶片） |
-| Y1 | 主晶振 | 8 MHz，負載電容 20 pF | 3225 / HC-49S | 1 | HSE，USB HS PHY 參考時脈 |
-| Y2 | RTC 晶振（選配） | 32.768 kHz | 2012 | 1 | LSE，可不焊 |
-| J1 | USB 接頭 | USB Type-C 16P（僅 USB2.0） | SMD | 1 | 連接電腦 |
-| J2 | 目標晶片座 | SOIC-8 燒錄座（150/208 mil 通用）或 SOP8 測試夾 | — | 1 | 放置待燒錄 SPI Flash |
-| J3 | 目標排針 | 2.54 mm 1×8 排針 | THT | 1 | 飛線燒錄板上晶片（ISP） |
-| J4 | SWD 除錯口 | 2.54 mm 1×4（3V3 / SWDIO / SWCLK / GND） | THT | 1 | 接 WCH-LinkE 下載除錯 |
-| J5 | UART 除錯口 | 2.54 mm 1×3（TX / RX / GND） | THT | 1 | printf log |
-| SW1 | 按鍵 | 6×6 輕觸開關 | SMD | 1 | BOOT0（進 ISP） |
-| SW2 | 按鍵 | 6×6 輕觸開關 | SMD | 1 | RESET |
-| SW3 | 按鍵 | 6×6 輕觸開關 | SMD | 1 | 使用者鍵（解鎖寫入 / 重新掛載） |
-| D1–D3 | LED | 綠 / 黃 / 紅 0603 | 0603 | 3 | 就緒、燒錄中、錯誤 |
-| BZ1（選配） | 蜂鳴器 | 3.3 V 有源蜂鳴器 + S8050 | — | 1 | 完成/失敗提示音 |
+### 1.1 必要材料
 
-> 採用虛擬檔案系統攔截法，**不需要板載暫存 Flash**（前一版的 W25Q128 已移除）。
+| # | 材料 | 規格 | 數量 | 用途 |
+|---|------|------|------|------|
+| 1 | CH32V307VCT6 核心開發板 | YD-CH32V307VCT6 或同等板 | 1 | 主控、USB、按鍵、LED |
+| 2 | SOIC-8 燒錄座 或 SOP8 測試夾 | 150 / 208 mil 通用 | 1 | 放置 / 夾住目標 SPI Flash |
+| 3 | 10 kΩ 電阻 | 1/4 W 或 0603 | 3 | 目標 CS#、WP#、HOLD# 上拉 |
+| 4 | 100 nF 電容 | 任意 | 1 | 目標 Flash VCC 去耦 |
+| 5 | 杜邦線 / 洞洞板 | — | 若干 | 開發板排針 ↔ 晶片座 |
+| 6 | USB Type-C 線 | 支援資料傳輸 | 1 | 接電腦 |
+| 7 | WCH-LinkE | — | 1 | 下載與除錯韌體 |
 
-### 1.2 被動元件
+### 1.2 選配
 
-| 規格 | 數量（約） | 用途 |
-|------|-----------|------|
-| 100 nF 0402/0603 | 11 | 每個 VDD/VDDA 腳位、目標 Flash VCC、NRST 去耦 |
-| 10 µF 0805 | 4 | LDO 輸入/輸出、3V3 主幹 |
-| 1 µF 0603 | 1 | VDDA 濾波 |
-| 20 pF 0603 | 2 | 8 MHz 晶振負載 |
-| 12 pF 0603（選配） | 2 | 32.768 kHz 晶振負載 |
-| 5.1 kΩ 0603 | 2 | Type-C CC1/CC2 下拉（讓 C-to-C 線供電） |
-| 10 kΩ 0603 | 6 | NRST 上拉、BOOT0 下拉、目標 CS/WP/HOLD 上拉、MOSFET 閘極上拉 |
-| 33 Ω 0603 | 3 | 目標 SPI 線串聯阻尼（SCK/MOSI/MISO） |
-| 1 kΩ 0603 | 3 | LED 限流 |
-| 鐵氧體磁珠 600 Ω@100 MHz 0603 | 1 | VDDA 與數位電源隔離 |
+| 材料 | 用途 |
+|------|------|
+| 33 Ω 電阻 ×3 | SPI 線串聯阻尼，杜邦線較長（>15 cm）時建議加 |
+| AO3401 / SI2301 P-MOS + 10 kΩ | 用 GPIO 控制目標晶片電源，換晶片不用拔 USB |
 
-### 1.3 工具
+### 1.3 軟體工具
 
-- **WCH-LinkE**：下載與除錯
 - **MounRiver Studio**（官方 IDE）或 `riscv-none-embed-gcc` + `wlink` / OpenOCD-WCH
-- USB 轉 UART（看 log，可用 WCH-LinkE 內建串口）
 - 測試用 SPI Flash：W25Q16 / W25Q64 / W25Q128 / W25Q256 / MX25L / GD25Q 系列
 
 ---
 
 ## 2. 線路設計
 
-### 2.1 方塊圖
+### 2.1 開發板既有資源（不需另外接線）
+
+| 資源 | 腳位 | 本專案用途 |
+|------|------|-----------|
+| Type-C（USB HS，480 Mbps） | PB6 / PB7 | **虛擬隨身碟（USB MSC）**，接電腦就用這個口 |
+| Type-C（USB FS，12 Mbps） | PA11 / PA12 | 供電 / USB ISP 下載，本專案不使用 |
+| RST 復位鍵 | NRST | 重新啟動 |
+| BOOT0 引導鍵 | BOOT0 | 按住上電進入系統 ISP（USB 下載韌體） |
+| USR 用戶鍵 | **PB3**（低電位有效） | 重新掛載磁碟 / 寫入鎖解鎖 |
+| LED1 紅 | **PA15**（高電位亮） | 錯誤 |
+| LED2 藍 | **PB4**（高電位亮） | 就緒 / 燒錄中 |
+| 板載 W25Q16 | SPI1：PA5/PA6/PA7，CS = **PA2** | 不使用，韌體將 PA2 拉高保持停用 |
+| EEPROM 24C32 | I2C2：PB10 / PB11 | 不使用（日後可存設定） |
+| RJ45 網口 | PC6–PC9（內建 10M PHY） | 不使用（日後可擴充網路燒錄） |
+| SWD 除錯 | PA13 / PA14 | 接 WCH-LinkE |
+| 串口 | PA9 / PA10（USART1） | debug log |
+
+> 目標晶片**不和板載 W25Q16 共用 SPI1**，改用空閒的 **SPI2**，避免兩顆 Flash 搶匯流排，也不會誤寫到板載晶片。
+
+### 2.2 目標 SPI Flash 接線（唯一需要自己接的部分）
+
+| 目標 Flash 腳位 | 名稱 | 接到開發板 | 備註 |
+|----------------|------|-----------|------|
+| 1 | CS# | **PB12** | 10 kΩ 上拉到 3V3 |
+| 2 | DO (IO1) | **PB14**（SPI2_MISO） | |
+| 3 | WP# | 3V3 | 經 10 kΩ 上拉 |
+| 4 | GND | GND | |
+| 5 | DI (IO0) | **PB15**（SPI2_MOSI） | |
+| 6 | CLK | **PB13**（SPI2_SCK） | |
+| 7 | HOLD# / RESET# | 3V3 | 經 10 kΩ 上拉 |
+| 8 | VCC | 3V3 | 旁邊並 100 nF；選配 P-MOS 時由 **PB1** 控制（低電位開啟） |
 
 ```
-             USB Type-C (J1)
-               │  VBUS 5V        D+/D−
-          ┌────▼────┐        ┌─────▼─────┐
-          │ LDO 3V3 │        │ USBLC6 ESD│
-          └────┬────┘        └─────┬─────┘
-               │ 3V3               │ PB6/PB7 (USBHS)
-               ▼                   ▼
-        ┌──────────────────────────────────┐
-        │          CH32V307VCT6             │
-        │  虛擬 FAT（只存在於程式與 RAM）   │
-        │ SPI1 ──► 33Ω ──────► J2/J3 目標 Flash
-        │ PA1  ──► Q1 ───────► 目標 Flash VCC │
-        │ PC0~2 ─► LED  PC3 ◄─ SW3           │
-        │ PA9/PA10 UART   PA13/PA14 SWD      │
-        └──────────────────────────────────┘
+ 開發板                         SOIC-8 燒錄座
+ 3V3 ──┬──[10k]──┬─────────────── 1 CS#
+       │         └── PB12
+       ├──[10k]───────────────── 3 WP#
+       ├──[10k]───────────────── 7 HOLD#
+       └──┬──────────────────── 8 VCC
+         100nF
+          │
+ GND ─────┴──────────────────── 4 GND
+ PB13 (SCK)  ───────────────── 6 CLK
+ PB15 (MOSI) ───────────────── 5 DI
+ PB14 (MISO) ───────────────── 2 DO
 ```
 
-### 2.2 MCU 腳位配置
-
-| 功能 | MCU 腳位 | 說明 |
-|------|---------|------|
-| USB HS D− | **PB6** (USBHS_DM) | 經 USBLC6 到 Type-C D−（A7/B7 並聯） |
-| USB HS D+ | **PB7** (USBHS_DP) | 經 USBLC6 到 Type-C D+（A6/B6 並聯） |
-| （備用）USB FS D−/D+ | PA11 / PA12 | 改走 USB FS（12 Mbps）時用，預設不接 |
-| 目標 SPI SCK | **PA5** (SPI1_SCK) | 串 33 Ω |
-| 目標 SPI MISO | **PA6** (SPI1_MISO) | 串 33 Ω |
-| 目標 SPI MOSI | **PA7** (SPI1_MOSI) | 串 33 Ω |
-| 目標 CS# | **PA4** (GPIO) | 10 kΩ 上拉，軟體控制 |
-| 目標 WP# / IO2 | **PA2** (GPIO) | 10 kΩ 上拉；預留 Quad 模式 |
-| 目標 HOLD# / IO3 | **PA3** (GPIO) | 10 kΩ 上拉；預留 Quad 模式 |
-| 目標電源開關 | **PA1** | 低電位 = 開啟（驅動 Q1 閘極，閘極 10 kΩ 上拉到 3V3） |
-| LED 綠 / 黃 / 紅 | PC0 / PC1 / PC2 | 經 1 kΩ，高電位亮 |
-| 使用者按鍵 SW3 | PC3 | 內部上拉，按下接地 |
-| 蜂鳴器（選配） | PC4 | 經 S8050 驅動 |
-| UART TX / RX | PA9 / PA10 (USART1) | 115200 8N1 debug log |
-| SWDIO / SWCLK | PA13 / PA14 | 接 J4 |
-| HSE | OSC_IN / OSC_OUT | 8 MHz + 2×20 pF |
-| LSE（選配） | PC14 / PC15 | 32.768 kHz |
-| BOOT0 | BOOT0 | 10 kΩ 下拉；SW1 按下接 3V3 進入系統 ISP |
-| NRST | NRST | 10 kΩ 上拉 + 100 nF 到地 + SW2 到地 |
-
-### 2.3 電源電路
-
-- Type-C VBUS →（可加 500 mA 自恢復保險絲）→ LDO，輸入端 10 µF。
-- LDO 輸出 3V3 → 10 µF + 每個 VDD 腳 100 nF（貼近腳位）。
-- VDDA：3V3 經磁珠 → VDDA，接 1 µF + 100 nF；VREF+ 接 VDDA。
-- Type-C CC1、CC2 各以 5.1 kΩ 接地（Sink）。
-
-### 2.4 USB 電路
-
-- 使用 CH32V307 **內建 USB2.0 High-Speed PHY**（PB6/PB7，480 Mbps）。邊收邊寫時，USB 速度遠高於 Flash 寫入速度，瓶頸在目標晶片的抹除/寫入。
-- D+/D− 走 90 Ω 差動對、等長、短，下方完整地平面，不打過孔。
-- USBLC6-2SC6 靠近接頭。
-
-### 2.5 目標 SPI Flash 介面（J2 燒錄座 / J3 排針）
-
-| Flash 腳位 | 名稱 | 接到 |
-|-----------|------|------|
-| 1 | CS# | PA4（10 kΩ 上拉） |
-| 2 | DO (IO1) | 33 Ω → PA6 MISO |
-| 3 | WP# (IO2) | PA2（10 kΩ 上拉） |
-| 4 | GND | GND |
-| 5 | DI (IO0) | 33 Ω → PA7 MOSI |
-| 6 | CLK | 33 Ω → PA5 SCK |
-| 7 | HOLD# / RESET# (IO3) | PA3（10 kΩ 上拉） |
-| 8 | VCC | 3V3 經 Q1 開關，100 nF 去耦 |
-
-J3 排針順序：`3V3_SW, CS, MISO, WP, GND, MOSI, SCK, HOLD`，可接 SOP8 夾子做在板燒錄。
-
-> ⚠️ v1 只支援 **3.3 V** Flash；1.8 V 晶片需電平轉換（TXS0108E）與 1.8 V LDO，列為 v2。
-> ⚠️ 在板燒錄時，需讓目標板主控保持 Reset 或斷電，避免搶 SPI 匯流排。
-
-### 2.6 PCB 佈局重點
-
-- 雙層板即可；USB 差動對與晶振區保持完整地平面。
-- 8 MHz 晶振緊貼 MCU；SPI 串聯電阻靠近 MCU 端。
-- 燒錄座放板邊；LED 與按鍵放在顯眼處。
+> ⚠️ v1 只支援 **3.3 V** Flash；1.8 V 晶片需另加電平轉換。
+> ⚠️ 用測試夾在板燒錄時，需讓目標板主控保持 Reset 或斷電，避免搶 SPI 匯流排。
+> ⚠️ 換晶片前先拔 USB（或使用選配的電源開關），不要帶電插拔。
 
 ---
 
@@ -220,7 +171,7 @@ MCU 對電腦回報一顆 **128 MB 的 FAT16 磁碟**，但實際上：
         回讀目標 Flash 計算 CRC32，與接收時累計的 CRC32 比對
                │
                ▼
-        更新 STATUS.TXT（虛擬檔）、LED / 蜂鳴器
+        更新 STATUS.TXT（虛擬檔）、LED
                │
                ▼
         回報 SCSI UNIT ATTENTION（Sense 06/28/00「媒體已變更」）
@@ -249,15 +200,15 @@ Firmware : v0.1.0
 | `ERASE.REQ`（空檔） | 整顆抹除 |
 | 從磁碟複製出 `CURRENT.BIN` | 讀出整顆晶片（不需任何觸發） |
 
-### 3.7 LED 狀態
+### 3.7 LED 狀態（開發板 LED1 紅 / LED2 藍）
 
-| 狀態 | 綠 | 黃 | 紅 |
-|------|----|----|----|
-| 已連 USB、偵測到晶片 | 亮 | — | — |
-| 未偵測到晶片 | 慢閃 | — | — |
-| 接收 / 燒錄中 | 亮 | 閃爍 | — |
-| 成功 | 亮 | — | —（蜂鳴 1 聲） |
-| 失敗 | — | — | 亮（蜂鳴 3 聲） |
+| 狀態 | 藍（PB4） | 紅（PA15） |
+|------|----------|-----------|
+| 已連 USB、偵測到晶片 | 常亮 | — |
+| 未偵測到晶片 | 慢閃 | — |
+| 接收 / 燒錄中 | 快閃 | — |
+| 成功 | 常亮 | 閃一下後熄 |
+| 失敗 | 熄 | 常亮 |
 
 ---
 
@@ -276,13 +227,13 @@ Firmware : v0.1.0
 - 對策 1：以「第一個寫入未知簇」的位置作為候選起點，空白虛擬磁碟上主流作業系統會配置連續簇，因此換算位址可靠。
 - 對策 2：目錄項到齊後驗證起始簇與連續性；不符就標記失敗、要求重新拖放（並在 `STATUS.TXT` 說明）。
 - 對策 3：需要絕對可靠時改用 **UF2**（每 512 B 區塊自帶目標位址與魔術字，順序無關），以 `uf2conv.py` 轉檔。
-- 安全選項（預設關閉）：`CONFIG.INI` 可開啟「寫入鎖」，必須先按 SW3 解鎖才會抹除目標晶片，避免誤拖檔案把晶片寫壞。
+- 安全選項（預設關閉）：`CONFIG.INI` 可開啟「寫入鎖」，必須先按 USR 鍵解鎖才會抹除目標晶片，避免誤拖檔案把晶片寫壞。
 
 ### 4.3 「寫入完成」的時機
 
 - 檔案總管顯示複製完成時，主機可能還在 flush 快取或更新 FAT。
 - 對策：「大小已知 + 點陣圖收齊 + 500 ms 閒置」三條件同時成立才收尾；LED 與 `STATUS.TXT` 讓使用者明確知道結果。
-- 提醒使用者：macOS / Linux 建議拖完後「退出」磁碟，或等黃燈熄滅。
+- 提醒使用者：macOS / Linux 建議拖完後「退出」磁碟，或等藍燈停止閃爍。
 
 ### 4.4 容量上限
 
@@ -300,14 +251,14 @@ Firmware : v0.1.0
 
 | 階段 | 目標 | 內容 | 完成標準 |
 |------|------|------|---------|
-| **P0 開發環境** | 能編譯、下載、除錯 | MounRiver Studio / GCC 工具鏈、WCH-LinkE、CH32V307 工程範本、Option Byte 設 128 KB RAM、Git 初始化 | 範例程式能下載並單步除錯 |
-| **P1 板子點亮** | 基本週邊 | 144 MHz 時脈（HSE 8 MHz + PLL）、GPIO、LED、按鍵、USART1 printf、SysTick | LED 閃、UART 有 log |
-| **P2 SPI Flash 驅動** | 通用 25 系列操作 | SPI1 + DMA；`0x9F` JEDEC ID、`0x5A` SFDP、`0x03/0x0B` 讀、`0x06` 寫入致能、`0x02` 頁寫、`0x20/0x52/0xD8/0xC7` 抹除、`0x05` 輪詢；4-byte 位址；解除 BP 寫保護；晶片表 + SFDP 自動判斷容量；目標電源控制 | 能讀 ID、整顆讀寫抹 W25Q64，資料一致 |
+| **P0 開發環境** | 能編譯、下載、除錯 | MounRiver Studio / GCC 工具鏈、WCH-LinkE、CH32V307 工程範本、Option Byte 設 128 KB RAM（192 KB Flash）、Git 初始化 | 範例程式能下載並單步除錯 |
+| **P1 板子點亮** | 基本週邊 | 144 MHz 時脈（HSE 8 MHz + PLL）、LED（PA15/PB4）、USR 鍵（PB3）、停用板載 W25Q16（PA2 拉高）、USART1 printf、SysTick | LED 閃、UART 有 log |
+| **P2 SPI Flash 驅動** | 通用 25 系列操作 | SPI2 + DMA（PB12–PB15）；`0x9F` JEDEC ID、`0x5A` SFDP、`0x03/0x0B` 讀、`0x06` 寫入致能、`0x02` 頁寫、`0x20/0x52/0xD8/0xC7` 抹除、`0x05` 輪詢；4-byte 位址；解除 BP 寫保護；晶片表 + SFDP 自動判斷容量；選配目標電源控制（PB1） | 能讀 ID、整顆讀寫抹 W25Q64，資料一致 |
 | **P3 USB MSC 骨架** | 電腦看到磁碟 | USBHS + Bulk-Only Transport + SCSI（INQUIRY、READ CAPACITY(10)、READ10、WRITE10、MODE SENSE(6/10)、TEST UNIT READY、REQUEST SENSE、PREVENT ALLOW MEDIUM REMOVAL、START STOP UNIT）；先用 RAM 小磁碟測試 | 三平台都能掛載並讀寫小檔 |
 | **P4 虛擬 FAT16** | 動態產生檔案系統 | 即時產生 Boot Sector、FAT、根目錄；虛擬檔 `INFO.TXT`、`CURRENT.BIN`（讀取對應目標 Flash）、`STATUS.TXT`；FAT/目錄寫入的 RAM 影子表與解析 | 能看到虛擬檔、複製出 `CURRENT.BIN` 與晶片內容一致 |
 | **P5 寫入攔截** | 分辨資料來源 | 簇擁有者判斷、雜檔過濾（檔名 + 魔術字）、候選檔起始簇追蹤、目錄項驗證、寫入點陣圖；先只記 log 不寫晶片 | 三平台拖入檔案，log 正確標出哪些磁區屬於 `FLASH.BIN` |
 | **P6 燒錄引擎** | 核心功能 | 小檔 RAM 模式、大檔串流模式（雙緩衝 + NAK 流控）、逐 4 KB 抹除、頁寫入、讀-改-寫、超容量檢查、CRC32 累計與回讀校驗、寫入鎖 | 8 MB / 16 MB / 32 MB 映像燒錄成功並校驗通過 |
-| **P7 完成判斷與回報** | 使用者看得到結果 | 三條件收尾、`STATUS.TXT`、UNIT ATTENTION 重新掛載、LED / 蜂鳴器狀態機 | 拖完後幾秒內電腦自動顯示結果 |
+| **P7 完成判斷與回報** | 使用者看得到結果 | 三條件收尾、`STATUS.TXT`、UNIT ATTENTION 重新掛載、LED 狀態機 | 拖完後幾秒內電腦自動顯示結果 |
 | **P8 UF2 與進階** | 穩定與方便 | UF2 解析（族 ID 自訂）、`ERASE.REQ`、`CONFIG.INI`（起始位址、SPI 時脈、寫入鎖、是否校驗）、Quad 讀取加速 `CURRENT.BIN` | 各功能測試通過 |
 | **P9 測試與發布** | 可交付 | Win10/11、macOS、Ubuntu 拖放測試；多品牌晶片（Winbond/Macronix/GigaDevice/XMC/ISSI）；中途拔線、拔晶片、檔案大於晶片；看門狗；USB ISP 升級說明 | 測試清單全過，打 v1.0 tag |
 
@@ -326,8 +277,9 @@ Firmware : v0.1.0
 2. USB 連接電腦，出現 `SPIFLASH` 磁碟；打開 `INFO.TXT` 確認晶片型號。
 3. （可選）先把 `CURRENT.BIN` 複製到電腦備份原始內容。
 4. 映像檔改名為 `FLASH.BIN`（或拖入 `.uf2`）拖進磁碟根目錄。
-5. 黃燈閃爍 = 燒錄中；完成後磁碟會自動刷新。
-6. 打開 `STATUS.TXT` 看結果；綠燈 + 一聲成功，紅燈 + 三聲失敗。
+5. 藍燈快閃 = 燒錄中；完成後磁碟會自動刷新。
+6. 打開 `STATUS.TXT` 看結果；藍燈常亮 = 成功，紅燈常亮 = 失敗。
+7. 換下一顆晶片：拔 USB → 換晶片 → 再插上（或按 USR 鍵重新偵測）。
 
 ---
 
@@ -336,7 +288,7 @@ Firmware : v0.1.0
 ```
 spiflash/
 ├── README.md
-├── hardware/            # 原理圖、PCB、BOM
+├── hardware/            # 晶片座轉接接線圖、照片
 ├── firmware/
 │   ├── Core/            # main.c、時脈、中斷
 │   ├── Drivers/         # WCH 官方 Peripheral 函式庫
@@ -347,7 +299,7 @@ spiflash/
 │   │   ├── intercept.c  # 寫入攔截、雜檔過濾、候選檔追蹤、點陣圖
 │   │   ├── uf2.c        # UF2 區塊解析
 │   │   ├── programmer.c # 抹除/寫入/CRC/校驗、雙緩衝
-│   │   └── ui.c         # LED、按鍵、蜂鳴器
+│   │   └── ui.c         # LED（PA15/PB4）、USR 鍵（PB3）
 ├── docs/                # 測試紀錄、晶片相容表、各 OS 寫入順序紀錄
 └── tools/               # uf2conv 參數、產生測試映像、CRC 比對腳本
 ```
@@ -359,5 +311,5 @@ spiflash/
 - [ ] 觸發檔名是否用 `FLASH.BIN`（或改成 `firmware.bin` 等）
 - [x] 寫入鎖：v1 預設關閉（可由 `CONFIG.INI` 開啟）
 - [ ] 是否需要 1.8 V 晶片支援
-- [ ] 主要情境：燒錄座取放，或夾子在板燒錄
-- [ ] PCB 工具（KiCad / 嘉立創 EDA）
+- [ ] 主要情境：燒錄座取放，或夾子在板燒錄（決定是否需要選配電源開關）
+- [x] 硬體：使用 CH32V307VCT6 核心開發板（YD-CH32V307VCT6），不自製主板
